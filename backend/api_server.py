@@ -25,6 +25,7 @@ _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 
+from authz import VALID_ROLES, authorize_action, get_policy_text  # noqa: E402
 from dataset import (  # noqa: E402
     CONFLICT_DISTANCE_METERS,
     HIGH_DRAUGHT_THRESHOLD,
@@ -292,7 +293,7 @@ class ShaadiAPIHandler(BaseHTTPRequestHandler):
     def _send_cors_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-User-Role")
 
     def _send_json(self, status: int, payload: dict[str, Any]) -> None:
         body = json.dumps(payload).encode("utf-8")
@@ -343,6 +344,16 @@ class ShaadiAPIHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if self.path.split("?")[0] == "/api/policies":
+            self._send_json(
+                200,
+                {
+                    "policies": get_policy_text(),
+                    "roles": list(VALID_ROLES),
+                },
+            )
+            return
+
         if self.path.split("?")[0] == "/api/health":
             self._send_json(200, {"status": "ok"})
             return
@@ -361,10 +372,34 @@ class ShaadiAPIHandler(BaseHTTPRequestHandler):
             self._handle_solve(body)
         elif path == "/api/rsvp":
             self._handle_rsvp(body)
+        elif path == "/api/heaters/toggle":
+            self._handle_toggle_heater(body)
         else:
             self._send_json(404, {"error": f"Unknown endpoint: {path}"})
 
+    def _enforce_cedar(self, action: str) -> dict[str, Any] | None:
+        role = self.headers.get("X-User-Role")
+        authz = authorize_action(role, action)
+        if not authz["allowed"]:
+            self._send_json(403, {"error": authz["reason"], "cedar": authz})
+            return None
+        return authz
+
+    def _handle_toggle_heater(self, body: dict[str, Any]) -> None:
+        authz = self._enforce_cedar("toggle_heater")
+        if authz is None:
+            return
+        base = copy.deepcopy(_BASE_SCENARIO)
+        heaters = body.get("heaters") or [{**h, "enabled": True} for h in base["heaters"]]
+        entrances = body.get("entrances") or base["entrances"]
+        raw_tables = body.get("tables") or base["tables"]
+        tables = recompute_table_physics(raw_tables, heaters, entrances)
+        self._send_json(200, {"cedar": authz, "tables": tables, "heaters": heaters})
+
     def _handle_solve(self, body: dict[str, Any]) -> None:
+        authz = self._enforce_cedar("solve_layout")
+        if authz is None:
+            return
         base = copy.deepcopy(_BASE_SCENARIO)
         heaters = body.get("heaters") or [{**h, "enabled": True} for h in base["heaters"]]
         entrances = body.get("entrances") or base["entrances"]
@@ -440,11 +475,15 @@ class ShaadiAPIHandler(BaseHTTPRequestHandler):
                     "soft_penalty": winner["soft_penalty"],
                 },
                 "tactics": leaderboard,
+                "cedar": authz,
                 **metrics,
             },
         )
 
     def _handle_rsvp(self, body: dict[str, Any]) -> None:
+        authz = self._enforce_cedar("repair_rsvp")
+        if authz is None:
+            return
         base = copy.deepcopy(_BASE_SCENARIO)
         heaters = body.get("heaters") or [{**h, "enabled": True} for h in base["heaters"]]
         entrances = body.get("entrances") or base["entrances"]
@@ -494,6 +533,7 @@ class ShaadiAPIHandler(BaseHTTPRequestHandler):
                 "diff": diff,
                 "runtime_ms": repair["runtime_ms"],
                 "hard_violations": repair["hard_violations"],
+                "cedar": authz,
                 **metrics,
             },
         )

@@ -1,0 +1,14 @@
+services:
+  localstack:
+    image: localstack/localstack:latest
+    container_name: shaadi-localstack
+    ports:
+      - "4566:4566"
+    environment:
+      - SERVICES=lambda,apigateway,stepfunctions,iam,s3
+      - DEBUG=1
+      - LAMBDA_EXECUTOR=local
+    volumes:
+      - "/var/run/docker.sock:/var/run/docker.sock"
+      - "../backend:/opt/code/shaadi/backend"
+      - "../infra:/opt/code/shaadi/infra"

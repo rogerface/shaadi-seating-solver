@@ -1,0 +1,106 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Shaadi Seating Solver — Serverless 5-Tactic Parallel Constraint Solver,
+  Minimal-Disruption Late RSVP Repair, HTTP API Gateway, and Cedar AuthZ.
+
+Globals:
+  Function:
+    Runtime: python3.12
+    MemorySize: 1769
+    Timeout: 15
+    CodeUri: ../backend/
+
+Resources:
+  ShaadiHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+          - X-User-Role
+
+  ScenarioFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambda_handlers.scenario_handler
+      Events:
+        GetScenario:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiHttpApi
+            Path: /api/scenario
+            Method: GET
+
+  PoliciesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambda_handlers.policies_handler
+      Events:
+        GetPolicies:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiHttpApi
+            Path: /api/policies
+            Method: GET
+
+  ValidateAndPrepFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambda_handlers.validate_and_prep_handler
+
+  SolveWorkerFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambda_handlers.solve_worker_handler
+
+  PickBestFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambda_handlers.pick_best_handler
+
+  RepairRsvpFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      Handler: lambda_handlers.repair_rsvp_handler
+      Events:
+        RepairRsvp:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiHttpApi
+            Path: /api/rsvp
+            Method: POST
+
+  SeatingSolverStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: EXPRESS
+      DefinitionUri: statemachine.asl.json
+      DefinitionSubstitutions:
+        ValidateAndPrepFunctionArn: !GetAtt ValidateAndPrepFunction.Arn
+        SolveWorkerFunctionArn: !GetAtt SolveWorkerFunction.Arn
+        PickBestFunctionArn: !GetAtt PickBestFunction.Arn
+        RepairRsvpFunctionArn: !GetAtt RepairRsvpFunction.Arn
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ValidateAndPrepFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref SolveWorkerFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref PickBestFunction
+        - LambdaInvokePolicy:
+            FunctionName: !Ref RepairRsvpFunction
+
+Outputs:
+  HttpApiUrl:
+    Description: Base URL for the Shaadi Seating Solver HTTP API
+    Value: !Sub "https://${ShaadiHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  StateMachineArn:
+    Description: ARN of the 5-Tactic Parallel + Late RSVP Step Functions workflow
+    Value: !Ref SeatingSolverStateMachine

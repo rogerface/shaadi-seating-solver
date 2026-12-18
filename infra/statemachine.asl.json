@@ -1,0 +1,135 @@
+{
+  "Comment": "Shaadi Seating Solver: Choice branch routing full solves to 5 parallel tactic workers and Late RSVPs to minimal-disruption repair.",
+  "StartAt": "RouteRequestMode",
+  "States": {
+    "RouteRequestMode": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.mode",
+          "StringEquals": "rsvp",
+          "Next": "RepairLateRsvp"
+        }
+      ],
+      "Default": "ValidateAndPrep"
+    },
+    "RepairLateRsvp": {
+      "Type": "Task",
+      "Resource": "${RepairRsvpFunctionArn}",
+      "End": true
+    },
+    "ValidateAndPrep": {
+      "Type": "Task",
+      "Resource": "${ValidateAndPrepFunctionArn}",
+      "Next": "CheckValidationStatus"
+    },
+    "CheckValidationStatus": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.statusCode",
+          "NumericNotEquals": 200,
+          "Next": "ValidationOrAuthFailed"
+        }
+      ],
+      "Default": "RunFiveTacticsParallel"
+    },
+    "ValidationOrAuthFailed": {
+      "Type": "Fail",
+      "Cause": "Request failed Cedar authorization or fail-fast layout validation."
+    },
+    "RunFiveTacticsParallel": {
+      "Type": "Parallel",
+      "Branches": [
+        {
+          "StartAt": "SolveEldersFirst",
+          "States": {
+            "SolveEldersFirst": {
+              "Type": "Task",
+              "Resource": "${SolveWorkerFunctionArn}",
+              "Parameters": {
+                "tactic": "elders_first",
+                "dataset.$": "$.dataset",
+                "seed.$": "$.seed"
+              },
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "SolveConflictBreaker",
+          "States": {
+            "SolveConflictBreaker": {
+              "Type": "Task",
+              "Resource": "${SolveWorkerFunctionArn}",
+              "Parameters": {
+                "tactic": "conflict_breaker",
+                "dataset.$": "$.dataset",
+                "seed.$": "$.seed"
+              },
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "SolveSlowCool",
+          "States": {
+            "SolveSlowCool": {
+              "Type": "Task",
+              "Resource": "${SolveWorkerFunctionArn}",
+              "Parameters": {
+                "tactic": "slow_cool",
+                "dataset.$": "$.dataset",
+                "seed.$": "$.seed"
+              },
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "SolveFrequentReset",
+          "States": {
+            "SolveFrequentReset": {
+              "Type": "Task",
+              "Resource": "${SolveWorkerFunctionArn}",
+              "Parameters": {
+                "tactic": "frequent_reset",
+                "dataset.$": "$.dataset",
+                "seed.$": "$.seed"
+              },
+              "End": true
+            }
+          }
+        },
+        {
+          "StartAt": "SolveSideCohesion",
+          "States": {
+            "SolveSideCohesion": {
+              "Type": "Task",
+              "Resource": "${SolveWorkerFunctionArn}",
+              "Parameters": {
+                "tactic": "side_cohesion",
+                "dataset.$": "$.dataset",
+                "seed.$": "$.seed"
+              },
+              "End": true
+            }
+          }
+        }
+      ],
+      "ResultPath": "$.tacticResults",
+      "Next": "PickBestLayout"
+    },
+    "PickBestLayout": {
+      "Type": "Task",
+      "Resource": "${PickBestFunctionArn}",
+      "Parameters": {
+        "results.$": "$.tacticResults",
+        "dataset.$": "$.dataset",
+        "previous_assignment.$": "$.previous_assignment",
+        "cedar.$": "$.cedar"
+      },
+      "End": true
+    }
+  }
+}

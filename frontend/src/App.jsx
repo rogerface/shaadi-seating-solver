@@ -90,6 +90,12 @@ function tableThermalColors(warmth, draught, isHighDraught) {
   };
 }
 
+const ROLES = [
+  { id: "LeadPlanner", label: "Lead Planner" },
+  { id: "FamilyHost", label: "Family Host" },
+  { id: "VenueUsher", label: "Venue Usher" },
+];
+
 export default function App() {
   const [tables, setTables] = useState([]);
   const [heaters, setHeaters] = useState([]);
@@ -106,12 +112,19 @@ export default function App() {
     runtime_ms: 0,
     seats_free: 420,
   });
+  const [runtimeMode, setRuntimeMode] = useState(null); // "solve" | "rsvp" | null
   const [rsvpDiff, setRsvpDiff] = useState(null);
   const [selectedTableId, setSelectedTableId] = useState(null);
   const [showConflictLinks, setShowConflictLinks] = useState(true);
   const [heaterDirty, setHeaterDirty] = useState(false);
   const [busyMode, setBusyMode] = useState(null); // "solve" | "rsvp" | "load" | null
   const [errorMsg, setErrorMsg] = useState(null);
+
+  // AWS Cedar governance state
+  const [userRole, setUserRole] = useState("LeadPlanner");
+  const [cedarDecision, setCedarDecision] = useState(null);
+  const [policyModalOpen, setPolicyModalOpen] = useState(false);
+  const [policyText, setPolicyText] = useState("");
 
   const baselineMaxWarmthRef = useRef(0.25);
   const lastSolvedAssignRef = useRef(null);
@@ -150,8 +163,10 @@ export default function App() {
       setConflictLines(data.conflict_lines || []);
       setAuditLog(data.audit_log || []);
       setKpis(data.kpis);
+      setRuntimeMode(null);
       setRsvpDiff(null);
       setHeaterDirty(false);
+      setCedarDecision(null);
       setSelectedTableId(data.tables[0]?.id ?? null);
     } catch (err) {
       setErrorMsg(err.message);
@@ -164,13 +179,30 @@ export default function App() {
     loadScenario();
   }, [loadScenario]);
 
+  const handleOpenPolicies = async () => {
+    setPolicyModalOpen(true);
+    if (policyText) return;
+    try {
+      const res = await fetch(`${API_BASE}/api/policies`);
+      const data = await res.json();
+      if (res.ok && data.policies) {
+        setPolicyText(data.policies);
+      }
+    } catch (err) {
+      setPolicyText(`// Failed to fetch policies: ${err.message}`);
+    }
+  };
+
   const handleSolve = async () => {
     setBusyMode("solve");
     setErrorMsg(null);
     try {
       const res = await fetch(`${API_BASE}/api/solve`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-User-Role": userRole,
+        },
         body: JSON.stringify({
           heaters,
           families,
@@ -179,6 +211,8 @@ export default function App() {
         }),
       });
       const data = await res.json();
+      if (data.cedar) setCedarDecision(data.cedar);
+      if (res.status === 403) return;
       if (!res.ok) throw new Error(data.error || "Solve failed");
 
       setTables(data.tables);
@@ -190,6 +224,7 @@ export default function App() {
       setConflictLines(data.conflict_lines || []);
       setAuditLog(data.audit_log || []);
       setKpis(data.kpis);
+      setRuntimeMode("solve");
       setRsvpDiff(null);
       setHeaterDirty(false);
     } catch (err) {
@@ -206,7 +241,10 @@ export default function App() {
     try {
       const res = await fetch(`${API_BASE}/api/rsvp`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "X-User-Role": userRole,
+        },
         body: JSON.stringify({
           heaters,
           entrances,
@@ -216,6 +254,8 @@ export default function App() {
         }),
       });
       const data = await res.json();
+      if (data.cedar) setCedarDecision(data.cedar);
+      if (res.status === 403) return;
       if (!res.ok) throw new Error(data.error || "Late RSVP repair failed");
 
       setTables(data.tables);
@@ -224,6 +264,7 @@ export default function App() {
       setConflictLines(data.conflict_lines || []);
       setAuditLog(data.audit_log || []);
       setKpis(data.kpis);
+      setRuntimeMode("rsvp");
       setRsvpDiff(data.diff);
       setSelectedTableId(data.diff?.late_family?.to_table ?? selectedTableId);
     } catch (err) {
@@ -247,9 +288,29 @@ export default function App() {
     [tables, families, assignment]
   );
 
-  const toggleHeater = (heaterId) => {
+  const toggleHeater = async (heaterId) => {
+    setErrorMsg(null);
     const next = heaters.map((h) => (h.id === heaterId ? { ...h, enabled: !h.enabled } : h));
-    applyHeaterChange(next);
+    try {
+      const res = await fetch(`${API_BASE}/api/heaters/toggle`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-User-Role": userRole,
+        },
+        body: JSON.stringify({ heaters: next, entrances, tables }),
+      });
+      const data = await res.json();
+      if (data.cedar) setCedarDecision(data.cedar);
+      if (res.status === 403) return;
+      if (!res.ok) {
+        setErrorMsg(data.error || "Heater toggle denied");
+        return;
+      }
+      applyHeaterChange(next);
+    } catch (err) {
+      setErrorMsg(err.message);
+    }
   };
 
   // Drag handlers for SVG heaters
@@ -264,18 +325,30 @@ export default function App() {
 
   const handleHeaterPointerDown = (e, heaterId) => {
     e.stopPropagation();
+    if (userRole !== "LeadPlanner") {
+      // Non-LeadPlanner roles cannot move/toggle heaters; trigger live Cedar check on release/click
+      dragStateRef.current = {
+        heaterId,
+        startX: e.clientX,
+        startY: e.clientY,
+        moved: false,
+        blockedRole: true,
+      };
+      return;
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
     dragStateRef.current = {
       heaterId,
       startX: e.clientX,
       startY: e.clientY,
       moved: false,
+      blockedRole: false,
     };
   };
 
   const handleHeaterPointerMove = (e, heaterId) => {
     const drag = dragStateRef.current;
-    if (!drag || drag.heaterId !== heaterId) return;
+    if (!drag || drag.heaterId !== heaterId || drag.blockedRole) return;
     if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 4) {
       drag.moved = true;
     }
@@ -291,7 +364,7 @@ export default function App() {
   const handleHeaterPointerUp = (e, heaterId) => {
     const drag = dragStateRef.current;
     if (!drag || drag.heaterId !== heaterId) return;
-    const wasClick = !drag.moved;
+    const wasClick = !drag.moved || drag.blockedRole;
     dragStateRef.current = null;
     if (wasClick) {
       toggleHeater(heaterId);
@@ -299,8 +372,9 @@ export default function App() {
   };
 
   // Derived per-table occupancy & family lists
-  const { tableFamsMap, tableStatsMap, tableById } = useMemo(() => {
+  const { tableFamsMap, tableStatsMap, tableById, famById } = useMemo(() => {
     const tMap = new Map(tables.map((t) => [t.id, t]));
+    const fById = new Map(families.map((f) => [f.id, f]));
     const fMap = new Map(tables.map((t) => [t.id, []]));
     const sMap = new Map(
       tables.map((t) => [t.id, { guests: 0, wcSlots: 0, totalSlots: 0, hasElder: false }])
@@ -318,7 +392,7 @@ export default function App() {
         if (fam.cold_sensitivity === 3) st.hasElder = true;
       }
     }
-    return { tableFamsMap: fMap, tableStatsMap: sMap, tableById: tMap };
+    return { tableFamsMap: fMap, tableStatsMap: sMap, tableById: tMap, famById: fById };
   }, [tables, families, assignment]);
 
   // Late RSVP highlighted tables & arrows
@@ -365,6 +439,37 @@ export default function App() {
           </div>
         </div>
         <div className="header-pills">
+          <div className="role-switcher" role="group" aria-label="AWS Cedar User Role">
+            {ROLES.map((r) => (
+              <button
+                key={r.id}
+                type="button"
+                className={`role-btn ${userRole === r.id ? "active" : ""}`}
+                onClick={() => {
+                  setUserRole(r.id);
+                  setErrorMsg(null);
+                }}
+              >
+                {r.label}
+              </button>
+            ))}
+          </div>
+
+          {cedarDecision && (
+            <div className={`cedar-pill ${cedarDecision.allowed ? "allow" : "deny"}`}>
+              <span>AWS Cedar: {cedarDecision.decision}</span>
+            </div>
+          )}
+
+          <button
+            type="button"
+            className="pill pill-btn"
+            onClick={handleOpenPolicies}
+            title="Inspect live Cedar policy source"
+          >
+            <span>View Cedar Policies</span>
+          </button>
+
           <button
             type="button"
             className="pill pill-btn"
@@ -846,7 +951,13 @@ export default function App() {
               </span>
             </div>
             <div className="kpi-box">
-              <span className="kpi-label">Runtime (ms)</span>
+              <span className="kpi-label">
+                {runtimeMode === "rsvp"
+                  ? "Repair Runtime (ms)"
+                  : runtimeMode === "solve"
+                  ? "Solve Runtime (ms)"
+                  : "Runtime (ms)"}
+              </span>
               <span className="kpi-val">{kpis.runtime_ms ? Math.round(kpis.runtime_ms) : "—"}</span>
             </div>
             <div className="kpi-box">
@@ -896,6 +1007,22 @@ export default function App() {
               </div>
             </div>
 
+            {cedarDecision && (
+              <div className={`cedar-banner ${cedarDecision.allowed ? "allow" : "deny"}`}>
+                <div>
+                  <strong>CEDAR {cedarDecision.decision}</strong> · Role{" "}
+                  <code>{cedarDecision.role}</code> · Action <code>{cedarDecision.action}</code>
+                </div>
+                <div>
+                  {(cedarDecision.policy_ids || []).map((pid) => (
+                    <span key={pid} className="policy-id-chip">
+                      {pid}
+                    </span>
+                  ))}
+                  <span>{cedarDecision.reason}</span>
+                </div>
+              </div>
+            )}
             {heaterDirty && (
               <div className="alert-banner warn">
                 <span>Heater layout changed — table warmth updated. Re-solve to rescue cooled elders.</span>
@@ -1046,9 +1173,39 @@ export default function App() {
                           {fam.cold_sensitivity > 0 && (
                             <span className="f-badge cold">Cold {fam.cold_sensitivity}</span>
                           )}
-                          {fam.hard_conflict_ids?.length > 0 && (
-                            <span className="f-badge conflict">Feud</span>
-                          )}
+                          {(fam.hard_conflict_ids || []).map((cid) => {
+                            const rival = famById.get(cid);
+                            if (!rival) return null;
+                            const rivalShort = rival.name
+                              .replace(" Uncle Family", "")
+                              .replace(" (Late RSVP)", "")
+                              .replace(" Family", "");
+                            const rivalTid = assignment[String(cid)] ?? assignment[cid];
+                            const rivalTbl = tableById.get(rivalTid);
+                            if (!rivalTbl || !selectedTable) {
+                              return (
+                                <span key={cid} className="f-badge conflict-near">
+                                  Feud vs. {rivalShort}
+                                </span>
+                              );
+                            }
+                            const dist = Math.hypot(
+                              selectedTable.x - rivalTbl.x,
+                              selectedTable.y - rivalTbl.y
+                            );
+                            const isViolated = dist <= 4.0001;
+                            const cls = isViolated
+                              ? "conflict"
+                              : dist >= 6.0
+                              ? "conflict-safe"
+                              : "conflict-near";
+                            return (
+                              <span key={cid} className={`f-badge ${cls}`}>
+                                Feud vs. {rivalShort} · {dist.toFixed(1)}m{" "}
+                                {isViolated ? "VIOLATION" : "safe"}
+                              </span>
+                            );
+                          })}
                         </div>
                       </div>
                     ))}
@@ -1065,6 +1222,36 @@ export default function App() {
           )}
         </aside>
       </main>
+
+      {/* View Cedar Policies Modal */}
+      {policyModalOpen && (
+        <div
+          className="modal-backdrop"
+          onClick={() => setPolicyModalOpen(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="AWS Cedar Policies"
+        >
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header">
+              <div>
+                <div className="brand-title">AWS Cedar Policy Source (seating.cedar)</div>
+                <div className="brand-subtitle">
+                  Evaluated live on every Solve, Late RSVP, and Heater Toggle via cedarpy
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-reset"
+                onClick={() => setPolicyModalOpen(false)}
+              >
+                Close
+              </button>
+            </div>
+            <pre className="cedar-code">{policyText || "// Loading policies..."}</pre>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
