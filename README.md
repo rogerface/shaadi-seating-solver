@@ -11,7 +11,7 @@
 [![AWS Step Functions & SAM](https://img.shields.io/badge/AWS-SAM%20%7C%20Step%20Functions%20%7C%20LocalStack-D97706?style=for-the-badge)](infra/)
 [![React 18 + Vite](https://img.shields.io/badge/UI-React%2018%20%2B%20Live%20SVG-0284C7?style=for-the-badge)](frontend/src/App.jsx)
 
-### 🎥 **Demo Video:** [Watch the Demo Video ](https://www.youtube.com/watch?v=2aZGNAWQzb4)
+#  **Demo Video:** [click here ](https://www.youtube.com/watch?v=2aZGNAWQzb4)
 
 </div>
 
