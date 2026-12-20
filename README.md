@@ -1,6 +1,6 @@
 <div align="center">
 
-# ShaadiSolver
+# Shaadi Seating Solver
 
 **Deterministic constraint engine & live thermal floorplan for seating 400 guests at a 7°C Indian winter wedding — in under a second, with zero broken rules and live AWS Cedar governance.**
 
@@ -11,7 +11,7 @@
 [![AWS Step Functions & SAM](https://img.shields.io/badge/AWS-SAM%20%7C%20Step%20Functions%20%7C%20LocalStack-D97706?style=for-the-badge)](infra/)
 [![React 18 + Vite](https://img.shields.io/badge/UI-React%2018%20%2B%20Live%20SVG-0284C7?style=for-the-badge)](frontend/src/App.jsx)
 
-### 🎥 **Demo Video (< 3 min):** `[Add Unlisted YouTube Link Here]`
+###  **Demo Video :** `[https://www.youtube.com/watch?v=2aZGNAWQzb4]`
 
 </div>
 
