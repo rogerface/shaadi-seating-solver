@@ -29,8 +29,10 @@ from solver import (  # noqa: E402
     TACTIC_NAMES,
     InfeasibleLayoutError,
     repair_late_rsvp,
+    rescue_chilled_elders,
     solve_seating,
     validate_and_prep,
+    validate_rsvp_candidate,
 )
 
 
@@ -232,6 +234,64 @@ def main() -> None:
         f"  [PASS] Small Late RSVP direct Tier 0 fit verified "
         f"({t0_repair['runtime_ms']:.2f} ms, 0 guests moved)"
     )
+
+    # 6. Heater-outage minimal-disruption elder rescue
+    print("\n--- Testing Heater-Outage Minimal-Disruption Elder Rescue ---")
+    import copy
+    import math as _math
+    outage_ds = copy.deepcopy(ds)
+    # Turn off Heater 3 (Bonfire East-North) to chill elders in that quadrant
+    outage_heaters = [{**h, "enabled": h["id"] != 3} for h in outage_ds["heaters"]]
+    base_max_w = max(
+        sum(
+            float(h.get("power", 1.0)) / ((t["x"] - h["x"]) ** 2 + (t["y"] - h["y"]) ** 2 + 4.0)
+            for h in outage_ds["heaters"]
+        )
+        for t in outage_ds["tables"]
+    )
+    for t in outage_ds["tables"]:
+        raw_w = sum(
+            float(h.get("power", 1.0)) / ((t["x"] - h["x"]) ** 2 + (t["y"] - h["y"]) ** 2 + 4.0)
+            for h in outage_heaters
+            if h["enabled"]
+        )
+        t["warmth_score"] = round(min(1.0, raw_w / base_max_w), 4)
+    outage_ds["heaters"] = outage_heaters
+
+    rescue = rescue_chilled_elders(outage_ds, best_res["assignment"])
+    rescue_audit = audit_assignment_independently(outage_ds["tables"], outage_ds["families"], rescue["assignment"])
+    assert rescue["hard_violations"] == 0, f"Elder rescue left {rescue['hard_violations']} hard violations"
+    assert not rescue_audit, f"Elder rescue failed independent audit: {rescue_audit[:3]}"
+    rdiff = rescue["diff"]
+    assert rdiff["chilled_before"] >= 1, "Expected at least 1 chilled elder family when Heater 4 turns off"
+    assert rdiff["chilled_after"] == 0, f"Expected all chilled elders rescued, got {rdiff['chilled_after']}"
+    assert rdiff["guests_moved"] + rdiff["guests_untouched"] == meta["total_guests"]
+    assert rdiff["guests_moved"] <= 60, f"Elder rescue moved too many guests: {rdiff['guests_moved']}"
+    print(
+        f"  [PASS] Elder rescue in {rescue['runtime_ms']:.2f} ms | "
+        f"chilled {rdiff['chilled_before']} -> {rdiff['chilled_after']} | "
+        f"{rdiff['guests_moved']} moved, {rdiff['guests_untouched']} untouched | hard_viol=0"
+    )
+
+    # 7. Impossible +12 undivided party fail-fast rejection
+    print("\n--- Testing Impossible +12 Party Fail-Fast Rejection ---")
+    impossible_party = {
+        "id": len(ds["families"]),
+        "name": "Baraat VIP Party (+12)",
+        "size": 12,
+        "wheelchair_count": 1,
+        "cold_sensitivity": 2,
+        "family_side": "vip",
+        "is_locked": True,
+        "hard_conflict_ids": [],
+        "soft_affinity_ids": [],
+    }
+    precheck = validate_rsvp_candidate(ds, impossible_party)
+    assert precheck["feasible"] is False
+    assert precheck["code"] == "INFEASIBLE_TABLE_CAPACITY"
+    assert "13 arc-slots" in precheck["reason"] and precheck["suggestion"]
+    print(f"  [PASS] Fail-fast rejected +12 party: {precheck['code']} — {precheck['reason']}")
+
     print("\nALL MILESTONE 1 TESTS PASSED!")
 
 

@@ -35,8 +35,10 @@ from solver import (  # noqa: E402
     TACTIC_NAMES,
     InfeasibleLayoutError,
     repair_late_rsvp,
+    rescue_chilled_elders,
     solve_seating,
     validate_and_prep,
+    validate_rsvp_candidate,
 )
 
 PORT = int(os.environ.get("PORT", "8000"))
@@ -372,6 +374,10 @@ class ShaadiAPIHandler(BaseHTTPRequestHandler):
             self._handle_solve(body)
         elif path == "/api/rsvp":
             self._handle_rsvp(body)
+        elif path == "/api/rescue-elders":
+            self._handle_rescue_elders(body)
+        elif path == "/api/validate-rsvp":
+            self._handle_validate_rsvp(body)
         elif path == "/api/heaters/toggle":
             self._handle_toggle_heater(body)
         else:
@@ -504,10 +510,15 @@ class ShaadiAPIHandler(BaseHTTPRequestHandler):
             "families": families,
         }
 
+        precheck = validate_rsvp_candidate(problem_ds, late_family)
+        if not precheck["feasible"]:
+            self._send_json(422, {**precheck, "error": precheck["reason"], "cedar": authz})
+            return
+
         try:
             repair = repair_late_rsvp(problem_ds, current_assign, late_family)
         except InfeasibleLayoutError as exc:
-            self._send_json(400, {"error": str(exc), "error_type": "InfeasibleLayoutError"})
+            self._send_json(422, {"feasible": False, "code": "INFEASIBLE_CONSTRAINTS", "reason": str(exc), "error": str(exc)})
             return
 
         augmented_families = list(families) + [late_family]
@@ -537,6 +548,88 @@ class ShaadiAPIHandler(BaseHTTPRequestHandler):
                 **metrics,
             },
         )
+
+    def _handle_rescue_elders(self, body: dict[str, Any]) -> None:
+        authz = self._enforce_cedar("repair_rsvp")
+        if authz is None:
+            return
+        base = copy.deepcopy(_BASE_SCENARIO)
+        heaters = body.get("heaters") or [{**h, "enabled": True} for h in base["heaters"]]
+        entrances = body.get("entrances") or base["entrances"]
+        raw_tables = body.get("tables") or base["tables"]
+        families = body.get("families") or base["families"]
+
+        if not body.get("assignment"):
+            self._send_json(400, {"error": "Current assignment is required before rescuing elders."})
+            return
+
+        current_assign = _normalize_assignment(body["assignment"])
+        tables = recompute_table_physics(raw_tables, heaters, entrances)
+        problem_ds = {
+            "tables": tables,
+            "heaters": heaters,
+            "entrances": entrances,
+            "families": families,
+        }
+
+        try:
+            rescue = rescue_chilled_elders(problem_ds, current_assign)
+        except InfeasibleLayoutError as exc:
+            self._send_json(400, {"error": str(exc), "error_type": "InfeasibleLayoutError"})
+            return
+
+        new_assign = _normalize_assignment(rescue["assignment"])
+        metrics = compute_metrics_and_audit(
+            tables,
+            families,
+            heaters,
+            new_assign,
+            runtime_ms=rescue["runtime_ms"],
+            previous_assignment=current_assign,
+        )
+
+        self._send_json(
+            200,
+            {
+                "tables": tables,
+                "heaters": heaters,
+                "families": families,
+                "assignment": {str(k): v for k, v in new_assign.items()},
+                "diff": rescue["diff"],
+                "runtime_ms": rescue["runtime_ms"],
+                "hard_violations": rescue["hard_violations"],
+                "cedar": authz,
+                **metrics,
+            },
+        )
+
+    def _handle_validate_rsvp(self, body: dict[str, Any]) -> None:
+        base = copy.deepcopy(_BASE_SCENARIO)
+        heaters = body.get("heaters") or [{**h, "enabled": True} for h in base["heaters"]]
+        entrances = body.get("entrances") or base["entrances"]
+        raw_tables = body.get("tables") or base["tables"]
+        families = body.get("families") or base["families"]
+        late_family = body.get("late_family") or {
+            "id": len(families),
+            "name": "Baraat VIP Party (+12)",
+            "size": 12,
+            "wheelchair_count": 1,
+            "cold_sensitivity": 2,
+            "family_side": "vip",
+            "is_locked": True,
+            "hard_conflict_ids": [],
+            "soft_affinity_ids": [],
+        }
+
+        tables = recompute_table_physics(raw_tables, heaters, entrances)
+        problem_ds = {
+            "tables": tables,
+            "heaters": heaters,
+            "entrances": entrances,
+            "families": families,
+        }
+        result = validate_rsvp_candidate(problem_ds, late_family)
+        self._send_json(200, result)
 
 
 def run_server(port: int = PORT) -> None:

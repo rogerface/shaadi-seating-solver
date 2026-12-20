@@ -1768,19 +1768,437 @@ def repair_late_rsvp(
             state.move_family(L, best_chain_late_t)
             return _build_result(2, best_chain_ops, best_chain_late_t)
 
-    # Last-resort churn-minimized fallback (seed from current_assignment, never wipe board)
-    fallback = solve_seating(augmented, tactic="conflict_breaker", seed=99)
-    new_assign = fallback["assignment"]
-    if fallback["hard_violations"] > 0:
+    # --- Tier 2 Branching: Vacate 2 families (f1, f2) from t_target where f1 relocates directly and f2 chains 1-2 hops ---
+    best_split: tuple[tuple[int, int, int, float], int, list[tuple[int, int, int]]] | None = None
+    best_split_guests = 10**9
+    for t_target in prob.fam_legal_tables[L]:
+        mems = list(state.table_fams[t_target])
+        n_mem = len(mems)
+        for i in range(n_mem):
+            for j in range(i + 1, n_mem):
+                f1, f2 = mems[i], mems[j]
+                if prob.fam_size[f1] + prob.fam_size[f2] >= best_split_guests:
+                    continue
+                state.move_family(f1, -1)
+                state.move_family(f2, -1)
+                if _is_legal_placement(L, t_target):
+                    state.move_family(L, t_target)
+                    # Try relocating one directly and chaining the other (both orders)
+                    for fa, fb in ((f1, f2), (f2, f1)):
+                        for td_a in prob.fam_legal_tables[fa]:
+                            if td_a == t_target or not _is_legal_placement(fa, td_a):
+                                continue
+                            state.move_family(fa, td_a)
+                            # Direct placement for fb (covered by 2B, check anyway) or 1-hop ejection for fb
+                            for t_mid in prob.fam_legal_tables[fb]:
+                                if t_mid == t_target or t_mid == td_a:
+                                    continue
+                                for ej in list(state.table_fams[t_mid]):
+                                    g_sum = prob.fam_size[fa] + prob.fam_size[fb] + prob.fam_size[ej]
+                                    if g_sum >= best_split_guests:
+                                        continue
+                                    state.move_family(ej, -1)
+                                    if _is_legal_placement(fb, t_mid):
+                                        state.move_family(fb, t_mid)
+                                        for td_ej in prob.fam_legal_tables[ej]:
+                                            if td_ej in (t_target, t_mid) or not _is_legal_placement(ej, td_ej):
+                                                continue
+                                            state.move_family(ej, td_ej)
+                                            hv, sc = state.recompute_objectives()
+                                            if hv == 0:
+                                                l_sum = prob.fam_locked[fa] + prob.fam_locked[fb] + prob.fam_locked[ej]
+                                                c_sum = prob.fam_cold[fa] + prob.fam_cold[fb] + prob.fam_cold[ej]
+                                                key = (g_sum, l_sum, c_sum, sc - base_soft)
+                                                if best_split is None or key < best_split[0]:
+                                                    best_split = (
+                                                        key,
+                                                        t_target,
+                                                        [(fa, t_target, td_a), (fb, t_target, t_mid), (ej, t_mid, td_ej)],
+                                                    )
+                                                    best_split_guests = g_sum
+                                            state.move_family(ej, -1)
+                                        state.move_family(fb, -1)
+                                    state.move_family(ej, t_mid)
+                            state.move_family(fa, -1)
+                    state.move_family(L, -1)
+                state.move_family(f2, t_target)
+                state.move_family(f1, t_target)
+
+    if best_split is not None:
+        _, t_target, ops = best_split
+        for f_mv, _, to_t in ops:
+            state.move_family(f_mv, to_t)
+        state.move_family(L, t_target)
+        return _build_result(2, ops, t_target)
+
+    # Last-resort churn-minimized local repair seeded from current_assignment (never wipe board)
+    rng = random.Random(99)
+    best_hv = 10**9
+    best_churn = 10**9
+    best_assign_list: list[int] | None = None
+
+    for seed_t in prob.fam_legal_tables[L]:
+        trial = list(init_assign)
+        trial[L] = seed_t
+        state.load_assignment(trial)
+
+        def _churn_guests() -> int:
+            return sum(prob.fam_size[f] for f in range(F_orig) if state.fam_table[f] != init_assign[f])
+
+        temp = 4.0
+        for _ in range(1500):
+            hv = state.hard_viol
+            ch = _churn_guests()
+            if hv == 0 and (best_hv > 0 or ch < best_churn):
+                best_hv = 0
+                best_churn = ch
+                best_assign_list = state.clone_assignment()
+            if best_hv == 0 and best_churn <= 16:
+                break
+
+            if hv > 0 and rng.random() < 0.75:
+                viol = [f for f in range(prob.num_families) if state.family_hard_penalty(f) > 0]
+                f1 = rng.choice(viol) if viol else rng.randrange(prob.num_families)
+            else:
+                f1 = rng.randrange(prob.num_families)
+            t1 = state.fam_table[f1]
+            if rng.random() < 0.5:
+                t2 = rng.choice(prob.fam_legal_tables[f1])
+                if t2 != t1:
+                    dh, _ = state.delta_relocate(f1, t2)
+                    dch = 0 if f1 == L else (
+                        (prob.fam_size[f1] if t1 == init_assign[f1] else (-prob.fam_size[f1] if t2 == init_assign[f1] else 0))
+                    )
+                    cost_d = dh * 40.0 + dch * 2.0
+                    if cost_d <= 0 or rng.random() < math.exp(-cost_d / temp):
+                        state.move_family(f1, t2)
+                        state.hard_viol += dh
+            else:
+                f2 = rng.randrange(prob.num_families)
+                t2 = state.fam_table[f2]
+                if t2 != t1:
+                    dh, _ = state.delta_swap_1_1(f1, f2)
+                    dch = 0
+                    if f1 != L:
+                        dch += prob.fam_size[f1] if t1 == init_assign[f1] else (-prob.fam_size[f1] if t2 == init_assign[f1] else 0)
+                    if f2 != L:
+                        dch += prob.fam_size[f2] if t2 == init_assign[f2] else (-prob.fam_size[f2] if t1 == init_assign[f2] else 0)
+                    cost_d = dh * 40.0 + dch * 2.0
+                    if cost_d <= 0 or rng.random() < math.exp(-cost_d / temp):
+                        state.move_family(f1, t2)
+                        state.move_family(f2, t1)
+                        state.hard_viol += dh
+            temp = max(0.2, temp * 0.997)
+        if best_hv == 0 and best_churn <= 16:
+            break
+
+    if best_assign_list is None:
         raise InfeasibleLayoutError("Late RSVP repair could not find a 0-violation placement.")
 
-    moved_ops: list[tuple[int, int, int]] = []
-    for f in range(F_orig):
-        fid = prob.fam_ids[f]
-        old_t = table_id_to_idx[int(current_assignment[fid])]
-        new_t = table_id_to_idx[int(new_assign[fid])]
-        if old_t != new_t:
-            moved_ops.append((f, old_t, new_t))
-    final_assign = [table_id_to_idx[int(new_assign[prob.fam_ids[i]])] for i in range(prob.num_families)]
-    state.load_assignment(final_assign)
-    return _build_result(2, moved_ops, table_id_to_idx[int(new_assign[prob.fam_ids[L]])])
+    state.load_assignment(best_assign_list)
+    moved_ops = [(f, init_assign[f], best_assign_list[f]) for f in range(F_orig) if best_assign_list[f] != init_assign[f]]
+    return _build_result(2, moved_ops, best_assign_list[L])
+
+
+def validate_rsvp_candidate(
+    dataset: dict[str, Any],
+    late_family: dict[str, Any],
+) -> dict[str, Any]:
+    """Fail-fast physical feasibility check before running search for a late RSVP."""
+    tables = ensure_thermal_scores(
+        dataset["tables"],
+        dataset.get("heaters") if "warmth_score" not in dataset["tables"][0] else None,
+        dataset.get("entrances") if "draught_score" not in dataset["tables"][0] else None,
+    )
+    families = list(dataset["families"]) + [late_family]
+    max_cap = max((int(t["capacity"]) for t in tables), default=10)
+    late_size = int(late_family["size"])
+    late_wc = int(late_family.get("wheelchair_count", 0))
+    late_slots = late_size + late_wc
+    late_name = str(late_family.get("name", "Late Party"))
+
+    if late_slots > max_cap:
+        wc_note = f" ({late_size} + {late_wc} wheelchair)" if late_wc > 0 else ""
+        half_a = late_size // 2
+        half_b = late_size - half_a
+        return {
+            "feasible": False,
+            "code": "INFEASIBLE_TABLE_CAPACITY",
+            "reason": (
+                f"Infeasible: {late_size}-guest undivided party '{late_name}' requires {late_slots} arc-slots"
+                f"{wc_note}, exceeding the {max_cap}-slot round-table limit."
+            ),
+            "suggestion": (
+                f"Split into two {half_a}- and {half_b}-guest tables or add a larger banquet table."
+                if half_a != half_b
+                else f"Split into two {half_a}-guest tables or add a larger banquet table."
+            ),
+        }
+
+    total_cap = sum(int(t["capacity"]) for t in tables)
+    total_slots = sum(int(f["size"]) + int(f.get("wheelchair_count", 0)) for f in families)
+    if total_slots > total_cap:
+        return {
+            "feasible": False,
+            "code": "INFEASIBLE_TENT_CAPACITY",
+            "reason": (
+                f"Infeasible: Adding {late_slots} arc-slots brings demand to {total_slots} slots, "
+                f"exceeding {total_cap} total tent seats (short by {total_slots - total_cap} slots)."
+            ),
+            "suggestion": "Add 1–2 overflow round tables or remove unconfirmed reservations.",
+        }
+
+    aisle_tables = [t for t in tables if t["is_aisle_accessible"]]
+    aisle_cap = sum(int(t["capacity"]) for t in aisle_tables)
+    wc_slots = sum(
+        int(f["size"]) + int(f.get("wheelchair_count", 0))
+        for f in families
+        if int(f.get("wheelchair_count", 0)) >= 1
+    )
+    if wc_slots > aisle_cap:
+        return {
+            "feasible": False,
+            "code": "INFEASIBLE_WHEELCHAIR_AISLES",
+            "reason": (
+                f"Infeasible: Wheelchair families require {wc_slots} arc-slots, "
+                f"exceeding {aisle_cap} seats across {len(aisle_tables)} aisle-accessible tables."
+            ),
+            "suggestion": "Widen an interior row into an aisle corridor to unlock more wheelchair tables.",
+        }
+
+    try:
+        validate_and_prep(
+            {
+                "tables": tables,
+                "heaters": dataset.get("heaters"),
+                "entrances": dataset.get("entrances"),
+                "families": families,
+            }
+        )
+    except InfeasibleLayoutError as exc:
+        return {
+            "feasible": False,
+            "code": "INFEASIBLE_CONSTRAINTS",
+            "reason": str(exc),
+            "suggestion": "Relax conflicting table constraints or increase eligible table capacity.",
+        }
+
+    return {
+        "feasible": True,
+        "code": "FEASIBLE",
+        "reason": "All physical capacity, aisle, thermal, and conflict bounds satisfied.",
+        "suggestion": None,
+    }
+
+
+def rescue_chilled_elders(
+    dataset: dict[str, Any],
+    current_assignment: dict[int, int],
+    safe_warmth_threshold: float = 0.34,
+) -> dict[str, Any]:
+    """Minimal-disruption relocation of cold-sensitive/elder families chilled by heater outages.
+
+    Targets families with cold_sensitivity >= 3 (and cold_sensitivity == 2 if needed)
+    whose assigned table dropped below safe_warmth_threshold, using minimal swaps /
+    relocations with non-elder families on warm tables while preserving 0 hard violations.
+    """
+    t0 = time.perf_counter()
+    prob = validate_and_prep(dataset)
+    cfg = TACTIC_PRESETS["elders_first"]
+    state = _SolverState(prob, cfg)
+
+    table_id_to_idx = {prob.table_ids[t]: t for t in range(prob.num_tables)}
+    orig_assign = [-1] * prob.num_families
+    for f in range(prob.num_families):
+        orig_assign[f] = table_id_to_idx[int(current_assignment[prob.fam_ids[f]])]
+    state.load_assignment(orig_assign)
+
+    def _is_legal(f: int, t: int) -> bool:
+        if not ((prob.fam_legal_mask[f] >> t) & 1):
+            return False
+        if state.table_used[t] + prob.fam_slots[f] > prob.table_cap[t]:
+            return False
+        return state.count_family_conflicts(f, t) == 0
+
+    # Identify chilled elder/cold-sensitive families (prioritize cold_sensitivity == 3, then 2)
+    chilled_fams = [
+        f
+        for f in range(prob.num_families)
+        if prob.fam_cold[f] == 3 and prob.table_warmth[state.fam_table[f]] < safe_warmth_threshold
+    ]
+    if not chilled_fams:
+        chilled_fams = [
+            f
+            for f in range(prob.num_families)
+            if prob.fam_cold[f] >= 2 and prob.table_warmth[state.fam_table[f]] < safe_warmth_threshold
+        ]
+    chilled_fams.sort(
+        key=lambda f: (-prob.fam_cold[f], prob.table_warmth[state.fam_table[f]], -prob.fam_size[f])
+    )
+    chilled_before = len(chilled_fams)
+
+    # Order warm tables warmest-first
+    warm_tables = sorted(
+        [t for t in range(prob.num_tables) if prob.table_warmth[t] >= safe_warmth_threshold],
+        key=lambda t: -prob.table_warmth[t],
+    )
+    if not warm_tables:
+        # All heaters off: fall back to the warmest available tables above median
+        warm_tables = sorted(range(prob.num_tables), key=lambda t: -prob.table_warmth[t])[:16]
+
+    for f in chilled_fams:
+        cur_t = state.fam_table[f]
+        cur_w = prob.table_warmth[cur_t]
+
+        # Option A: Direct move into an open warm legal table (0 extra guests displaced)
+        best_reloc: tuple[tuple[int, float], int] | None = None
+        for wt in warm_tables:
+            if wt == cur_t or prob.table_warmth[wt] <= cur_w + 1e-4:
+                continue
+            if _is_legal(f, wt):
+                # Prefer warmest table with least soft cost impact
+                key = (prob.fam_size[f], -prob.table_warmth[wt])
+                if best_reloc is None or key < best_reloc[0]:
+                    best_reloc = (key, wt)
+
+        if best_reloc is not None:
+            state.move_family(f, best_reloc[1])
+            continue
+
+        # Option B: 1-for-1 swap with a non-elder family on a warm table
+        best_swap: tuple[tuple[int, int, int, float], int, int] | None = None
+        s_f = prob.fam_slots[f]
+        state.move_family(f, -1)
+        for wt in warm_tables:
+            if wt == cur_t or prob.table_warmth[wt] <= cur_w + 1e-4:
+                continue
+            if not ((prob.fam_legal_mask[f] >> wt) & 1):
+                continue
+            for g in list(state.table_fams[wt]):
+                if prob.fam_cold[g] >= 3:
+                    continue  # Never push another cold-3 elder into the cold
+                if not ((prob.fam_legal_mask[g] >> cur_t) & 1):
+                    continue
+                s_g = prob.fam_slots[g]
+                if state.table_used[cur_t] + s_g > prob.table_cap[cur_t]:
+                    continue
+                if state.table_used[wt] - s_g + s_f > prob.table_cap[wt]:
+                    continue
+                state.move_family(g, -1)
+                ok_f = _is_legal(f, wt)
+                if ok_f:
+                    state.move_family(f, wt)
+                    ok_g = _is_legal(g, cur_t)
+                    if ok_g:
+                        # Minimize total guests moved, prefer moving low-cold & unlocked partner
+                        key = (
+                            prob.fam_size[f] + prob.fam_size[g],
+                            prob.fam_cold[g],
+                            prob.fam_locked[g],
+                            -prob.table_warmth[wt],
+                        )
+                        if best_swap is None or key < best_swap[0]:
+                            best_swap = (key, wt, g)
+                    state.move_family(f, -1)
+                state.move_family(g, wt)
+
+        if best_swap is not None:
+            _, wt, g = best_swap
+            state.move_family(g, cur_t)
+            state.move_family(f, wt)
+            continue
+
+        # Option C: 1-for-2 swap (swap chilled elder f with 2 smaller non-elder families on wt)
+        best_1_2: tuple[tuple[int, int, int, float], int, int, int] | None = None
+        for wt in warm_tables:
+            if wt == cur_t or prob.table_warmth[wt] <= cur_w + 1e-4:
+                continue
+            if not ((prob.fam_legal_mask[f] >> wt) & 1):
+                continue
+            mems = list(state.table_fams[wt])
+            for i in range(len(mems)):
+                g1 = mems[i]
+                if prob.fam_cold[g1] >= 3 or not ((prob.fam_legal_mask[g1] >> cur_t) & 1):
+                    continue
+                for j in range(i + 1, len(mems)):
+                    g2 = mems[j]
+                    if prob.fam_cold[g2] >= 3 or not ((prob.fam_legal_mask[g2] >> cur_t) & 1):
+                        continue
+                    s_12 = prob.fam_slots[g1] + prob.fam_slots[g2]
+                    if state.table_used[cur_t] + s_12 > prob.table_cap[cur_t]:
+                        continue
+                    if state.table_used[wt] - s_12 + s_f > prob.table_cap[wt]:
+                        continue
+                    state.move_family(g1, -1)
+                    state.move_family(g2, -1)
+                    if _is_legal(f, wt):
+                        state.move_family(f, wt)
+                        if _is_legal(g1, cur_t):
+                            state.move_family(g1, cur_t)
+                            if _is_legal(g2, cur_t):
+                                key = (
+                                    prob.fam_size[f] + prob.fam_size[g1] + prob.fam_size[g2],
+                                    prob.fam_cold[g1] + prob.fam_cold[g2],
+                                    prob.fam_locked[g1] + prob.fam_locked[g2],
+                                    -prob.table_warmth[wt],
+                                )
+                                if best_1_2 is None or key < best_1_2[0]:
+                                    best_1_2 = (key, wt, g1, g2)
+                            state.move_family(g1, -1)
+                        state.move_family(f, -1)
+                    state.move_family(g2, wt)
+                    state.move_family(g1, wt)
+
+        if best_1_2 is not None:
+            _, wt, g1, g2 = best_1_2
+            state.move_family(g1, cur_t)
+            state.move_family(g2, cur_t)
+            state.move_family(f, wt)
+            continue
+
+        # Restore f if no strictly warmer legal move was possible
+        state.move_family(f, cur_t)
+
+    hv, sc = state.recompute_objectives()
+    moved_families = []
+    for f in range(prob.num_families):
+        if state.fam_table[f] != orig_assign[f]:
+            moved_families.append(
+                {
+                    "family_id": prob.fam_ids[f],
+                    "family_name": prob.fam_names[f],
+                    "size": prob.fam_size[f],
+                    "from_table": prob.table_ids[orig_assign[f]],
+                    "to_table": prob.table_ids[state.fam_table[f]],
+                }
+            )
+    total_guests = sum(prob.fam_size)
+    guests_moved = sum(m["size"] for m in moved_families)
+    guests_untouched = total_guests - guests_moved
+    chilled_after = sum(
+        1
+        for f in range(prob.num_families)
+        if prob.fam_cold[f] == 3 and prob.table_warmth[state.fam_table[f]] < safe_warmth_threshold
+    )
+    new_assign = {prob.fam_ids[i]: prob.table_ids[state.fam_table[i]] for i in range(prob.num_families)}
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+
+    return {
+        "hard_violations": hv,
+        "soft_penalty": round(sc, 3),
+        "runtime_ms": round(elapsed_ms, 2),
+        "assignment": new_assign,
+        "diff": {
+            "mode": "heater_rescue",
+            "tier": 1,
+            "tier_used": 1,
+            "chilled_before": chilled_before,
+            "chilled_after": chilled_after,
+            "moved_families": moved_families,
+            "moves": moved_families,
+            "guests_moved": guests_moved,
+            "moved_guests": guests_moved,
+            "guests_untouched": guests_untouched,
+            "untouched_guests": guests_untouched,
+        },
+    }

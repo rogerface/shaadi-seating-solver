@@ -1,166 +1,124 @@
-# Shaadi Seating Solver
+# ShaadiSolver — Winter Tent Seating Command Center
 
-**Zero-violation constraint optimization, thermal floorplan simulation, minimal-disruption late RSVP repair, and live AWS Cedar policy governance for a 400-guest Indian winter wedding.**
+> **Winter Hacks (WeMakeDevs × AWS Builder Center)** submission for **Shaadi Seating Solver**
 
-> Built for **WeMakeDevs AWS Winter Hacks** · [Watch the Demo Video](YOUR_VIDEO_LINK_HERE)
+![Python 3.12](https://img.shields.io/badge/Python-3.12%20Pure%20Stdlib%20Solver-252338?style=flat-square)
+![AWS Cedar](https://img.shields.io/badge/AWS%20Cedar-cedarpy%204.12.2-146C43?style=flat-square)
+![AWS SAM + Step Functions](https://img.shields.io/badge/AWS-SAM%20%7C%20Step%20Functions%20%7C%20LocalStack-D97706?style=flat-square)
+![React + Vite](https://img.shields.io/badge/Frontend-React%2018%20%2B%20Vite%20SVG-0284C7?style=flat-square)
 
----
+A deterministic constraint-optimization engine and live thermal floorplan command center that seats **400 guests (90 undivided families)** across **42 round tables** in a 7°C Indian winter wedding shamiyana with **0 hard violations**. Supports minimal-disruption live repair for late RSVPs and heater outages, backed by real-time **AWS Cedar** role-based policy enforcement.
 
-## 1. The Winter Problem
-
-Seating a **400-guest Indian winter wedding** across **42 round tables** (10 seats each, 420 total seats) is a tightly coupled spatial, thermal, and social constraint puzzle—not a simple list-sorting task:
-
-- **Thermal Comfort & Heater Outages:** 11 grandparent/infant families (`cold_sensitivity = 3`) must stay clear of icy open tent entrances (`draught_score >= 0.50`) and sit near active patio heaters (`warmth_score` modeled via inverse-square falloff). If a heater runs out of gas mid-event, cold-sensitive elders must be re-balanced toward remaining warm zones.
-- **Accessibility & Exact Arc-Slot Geometry:** 6 families include 7 wheelchair guests. Every wheelchair family requires one of the **16 aisle-accessible tables**, and each wheelchair consumes **1 extra arc-slot** (`effective_slots = size + wheelchair_count`), leaving 407 of 420 slots occupied before late additions.
-- **Atomic Families & Social Conflicts:** Every family is an indivisible unit (never split across tables), and **6 pairs of feuding uncles** cannot share a table or sit at neighboring tables within **4.0 meters**.
-- **Late RSVPs Without Chaos:** When a late VIP group arrives—such as the **+6 Sharma Family** (with 1 wheelchair = 7 arc-slots and an active feud with an existing uncle)—naive re-solving reshuffles nearly the entire tent. Venue planners need a surgical ejection chain that seats the late family with **0 hard violations** while leaving almost every existing guest untouched.
+🎥 **Demo Video (< 3 min):** [Add Unlisted YouTube Link Here]
 
 ---
 
-## 2. Why Deterministic Optimization (Not an LLM)
+## Screenshots
 
-An LLM cannot reliably count 407 arc-slots across 42 tables, verify Euclidean distances `> 4.0m` on a 2D floorplan, or guarantee `0` constraint violations on every run.
-
-`backend/solver.py` uses **100% pure Python standard library** deterministic optimization (zero OR-Tools, numpy, ML, or LLM calls in the solver):
-- **Guaranteed Feasibility & Verifiable `0` Hard Violations:** A fail-fast validator (`validate_and_prep`) catches impossible capacity, wheelchair-aisle, thermal-safety, and conflict-clique scenarios in ~2–3 ms before search begins.
-- **Sub-Second Performance:** Precompiled integer arrays and arbitrary-precision integer bitmasks make conflict and adjacency checks $O(1)$, solving all 5 tactics in **~90–125 ms** each.
-- **Auditable Minimal-Disruption Diffs:** Late RSVP repair runs a Tier 0–2 ejection-chain search minimizing displaced guests, returning an exact `from_table -> to_table` diff (e.g., **16 of 400 guests moved · 384 untouched** for the +6 Sharma family).
+| Solved Thermal Floorplan, Late RSVP Ripple & KPI Dashboard | Live AWS Cedar Enforcement (`VenueUsher` → `CEDAR DENY`) |
+| :---: | :---: |
+| ![Interactive Thermal Floorplan & Late RSVP Diff](docs/floorplan.png) | ![Live AWS Cedar Policy Enforcement](docs/cedar-deny.png) |
 
 ---
 
-## 3. How It Works & Architecture
+## The Hard Problem & What It Solves
 
-```mermaid
-flowchart LR
-    UI["frontend/ (Vite + React + SVG Thermal Floorplan)<br/>Drag/Toggle Heaters · Role Switcher · Diff Arrows"]
-    API["backend/api_server.py<br/>HTTP + CORS Bridge (:8000)"]
-    CEDAR["backend/authz.py + seating.cedar<br/>AWS Cedar (cedarpy) Policy Engine"]
-    SOLVER["backend/solver.py (Pure Python Stdlib)<br/>5 Parallel Tactics · Tier 0-2 RSVP Repair"]
-    INFRA["infra/ (AWS SAM + Step Functions ASL + LocalStack)<br/>1769 MB Lambdas · Choice + Parallel Workflow"]
+LLM text generation hallucinates seat counts and breaks spatial math. **ShaadiSolver** replaces probabilistic guessing with a pure Python standard-library optimizer (`backend/solver.py`) using flat integer arrays and bitmasks to enforce **4 hard constraints at 0 violations**:
 
-    UI -- "X-User-Role + JSON" --> API
-    API -- "is_authorized()" --> CEDAR
-    CEDAR -- "ALLOW / DENY + policy_ids" --> API
-    API -- "ThreadPoolExecutor (5 workers)" --> SOLVER
-    SOLVER -. "Mirrors cloud workflow" .-> INFRA
+1. **Capacity & Undivided Families:** 10 arc-slots per round table (420 total seats). Families are atomic units and never split; each wheelchair guest reserves **1 extra arc-slot** (`size + wheelchair_count`).
+2. **Wheelchair Accessibility:** All wheelchair families must sit at the 16 aisle-accessible tables bordering the `MAIN WHEELCHAIR AISLE`.
+3. **Elder Thermal & Draught Safety:** Cold-sensitive elder/infant families (`cold_sensitivity = 3`) are kept warm (`warmth_score` via inverse-square heater falloff) and barred from high-draught zones near `Main West Gate` and `North-East Garden Flap` (`draught_score >= 0.50`).
+4. **Feud Separation (`> 4.0m`):** Active conflict pairs (6 feuding uncle pairs + late-RSVP rivalries) cannot share a table or sit within **4.0 meters**, visually inspectable via the **`Conflict Links`** overlay and per-table rival distances.
+
+---
+
+## Key Features
+
+- **5-Tactic Parallel Solver Leaderboard:** `backend/api_server.py` races all 5 simulated-annealing presets (`conflict_breaker`, `slow_cool`, `frequent_reset`, `side_cohesion`, `elders_first`) concurrently via `ThreadPoolExecutor` in **~90–150 ms** each and picks the lowest soft-penalty layout with `0` hard violations.
+- **Minimal-Disruption Late RSVP Repair (`+6 Sharma, WC + Conflict`):** Seats a late 6-guest, 1-wheelchair, conflict-bearing family via Tier 0–2 ejection chains (`POST /api/rsvp`), moving only **17 of 400 guests** and leaving **383 (~95.8%) untouched**.
+- **Live Thermal Floorplan & Heater Outage Rescue:** Drag patio heaters (`H1`–`H4`) to recalculate warmth live or click any heater for *"Out of Gas"*. If elders drop into a chilled zone (`warmth_score < 0.34`), one-click **`Rescue Elders`** (`POST /api/rescue-elders`) swaps only affected elder tables back to warmth (`chilled 3 → 0`, **373 untouched**, `0` hard violations) without reshuffling the tent.
+- **Fail-Fast Infeasibility Validation (`Test Impossible (+12)`):** Pre-flight checks (`POST /api/validate-rsvp`) deterministically reject impossible requests—such as a 12-guest undivided party with a wheelchair (`13` arc-slots > `10`-slot table limit)—returning `INFEASIBLE_TABLE_CAPACITY` with an exact split suggestion.
+- **Wedding-Day Export (`Export CSV`) & Table Inspector:** One-click `shaadi-seating-plan.csv` download plus per-table inspection (warmth %, draught %, aisle access, seated families, wheelchair arc-slots, and live rival distances like `Feud vs. Verma · 8.4m safe`).
+
+---
+
+## Where AWS Fits (Open-Source Local First, Cloud-Ready)
+
+### 1. Live AWS Cedar (`cedarpy` + `backend/policies/seating.cedar`)
+Every mutating endpoint (`POST /api/solve`, `POST /api/rsvp`, `POST /api/rescue-elders`, `POST /api/heaters/toggle`) evaluates the `X-User-Role` header against `Floorplan::"wedding-tent"` via `cedarpy.is_authorized()` before touching the solver—returning HTTP `403` with the exact Cedar policy ID on `DENY`:
+
+| Role | `solve_layout` | `repair_rsvp` / `rescue-elders` | `toggle_heater` | `unlock_elder_table` | Enforcing Policy IDs |
+| --- | :---: | :---: | :---: | :---: | --- |
+| **`LeadPlanner`** | `ALLOW` | `ALLOW` | `ALLOW` | `ALLOW` | `permit-lead-planner-all` |
+| **`FamilyHost`** | `DENY` (403) | `ALLOW` | `DENY` (403) | `DENY` (403) | `permit-family-host-rsvp`, `forbid-family-host-toggle-heater`, `forbid-family-host-full-solve`, `forbid-family-host-unlock-elder` |
+| **`VenueUsher`** | `DENY` (403) | `DENY` (403) | `DENY` (403) | `DENY` (403) | `forbid-venue-usher-mutations` |
+
+### 2. AWS Step Functions, SAM CLI & LocalStack (`infra/`)
+- **Step Functions (`infra/statemachine.asl.json`):** `Choice` state (`RouteRequestMode`) routes `mode == "rsvp"` to `RepairLateRsvp` and full solves through `ValidateAndPrep` → 5-branch `Parallel` tactic fan-out (`RunFiveTacticsParallel`) → `PickBestLayout`.
+- **AWS SAM (`infra/template.yaml`):** Provisions 6 Python 3.12 Lambdas sized at `1769` MB RAM (`ScenarioFunction`, `PoliciesFunction`, `ValidateAndPrepFunction`, `SolveWorkerFunction`, `PickBestFunction`, `RepairRsvpFunction`), `ShaadiHttpApi` (`HTTP API` + CORS), and `SeatingSolverStateMachine` (`EXPRESS`).
+- **LocalStack (`infra/docker-compose.yml`):** Emulates `lambda,apigateway,stepfunctions,iam,s3` on `localhost:4566` with zero AWS account required.
+
+---
+
+## Architecture & Quick Start
+
+### Project Structure
+```text
+shaadi-seating-solver/
+├── backend/
+│   ├── api_server.py           # Pure-stdlib HTTP + CORS server (:8000) & ThreadPoolExecutor race
+│   ├── authz.py                # AWS Cedar authorization evaluator (cedarpy)
+│   ├── dataset.py              # Deterministic 400-guest winter wedding & Sharma late-RSVP data
+│   ├── lambda_handlers.py      # AWS Lambda entrypoints mapped by infra/template.yaml
+│   ├── policies/seating.cedar  # Cedar RBAC policies (LeadPlanner, FamilyHost, VenueUsher)
+│   ├── requirements.txt        # cedarpy==4.12.2 (solver.py remains pure stdlib)
+│   ├── solver.py               # Pure-Python solver, 5 tactics, Tier 0–2 repair, elder rescue, fail-fast
+│   ├── test_cedar.py           # Cedar ALLOW/DENY verification suite
+│   └── test_solver.py          # Independent hard-rule auditor, benchmarks, rescue & fail-fast tests
+├── frontend/
+│   ├── index.html              # Loads Plus Jakarta Sans
+│   ├── package.json            # Vite 5 + React 18
+│   ├── vite.config.js          # Dev server on :5173
+│   └── src/
+│       ├── App.jsx             # Light-canvas command center, SVG floorplan, Cedar strip & CSV export
+│       ├── index.css           # #F4F4F1 / #252338 / pastel editorial theme & SVG animations
+│       └── main.jsx
+├── infra/
+│   ├── docker-compose.yml      # LocalStack (:4566)
+│   ├── statemachine.asl.json   # Step Functions Choice + 5-branch Parallel ASL
+│   └── template.yaml           # AWS SAM template (1769 MB Lambdas, HttpApi, StateMachine)
+├── docs/
+│   ├── floorplan.png           # Solved floorplan & Late RSVP diff screenshot
+│   └── cedar-deny.png          # Live VenueUsher CEDAR DENY screenshot
+├── SPEC.md
+└── README.md
 ```
 
-### 5 Parallel Solver Tactics
-`api_server.py` races all 5 simulated-annealing tactic presets in parallel (`concurrent.futures.ThreadPoolExecutor`), mirroring the 5-branch `Parallel` state in `infra/statemachine.asl.json`, and picks the lowest soft-penalty layout with `0` hard violations:
+### Run Locally (2 Terminals)
 
-| Tactic Preset | Strategy Focus | Hard Violations | Typical Runtime |
-| --- | --- | :---: | :---: |
-| `elders_first` | Seeds `cold_sensitivity == 3` & wheelchairs first with boosted thermal fairness weights | `0` | ~95–105 ms |
-| `conflict_breaker` | Seeds highest conflict-degree families first with elevated 1-for-2 swap rate | `0` | ~90–110 ms |
-| `slow_cool` | Higher initial temperature & slower cooling curve for broader soft-penalty search | `0` | ~114–126 ms |
-| `frequent_reset` | Triggers 4-family pull-out deadlock resets every 1,200 iterations | `0` | ~120–142 ms |
-| `side_cohesion` | Boosts bride/groom/VIP/friends table cohesion & soft affinity clustering | `0` | ~94–108 ms |
-
-### Minimal-Disruption Late RSVP Repair (`repair_late_rsvp`)
-- **Tier 0:** Direct placement into a legal open table (`0` guests moved).
-- **Tier 1:** Move 1 small, unlocked, low-`cold_sensitivity` family to open seats to free space for the late family.
-- **Tier 2:** Bounded ejection chain (2-hop / multi-hop branch-and-bound minimizing displaced guests). On the 400-guest scenario, seating the **+6 Sharma Family (1 wheelchair, uncle feud)** moves only **4 families (16 guests moved, 384 guests untouched)** in **~103–106 ms** with `0` hard violations across all 406 guests.
-
----
-
-## 4. Where AWS Open-Source Tools Fit (Zero Cloud Lock-In)
-
-- **AWS Cedar (`cedarpy` + `backend/policies/seating.cedar`):**
-  Real policy-as-code authorization evaluated live on every `POST /api/solve`, `POST /api/rsvp`, and `POST /api/heaters/toggle` request via `X-User-Role`, returning `ALLOW`/`DENY` with exact policy IDs:
-  - `LeadPlanner` (`permit-lead-planner-all`): permitted for `solve_layout`, `repair_rsvp`, `toggle_heater`, and `unlock_elder_table`.
-  - `FamilyHost`: permitted for `repair_rsvp` (`permit-family-host-rsvp`), explicitly forbidden on `toggle_heater` (`forbid-family-host-toggle-heater`, protecting elders from cold), `solve_layout` (`forbid-family-host-full-solve`), and `unlock_elder_table` (`forbid-family-host-unlock-elder`).
-  - `VenueUsher`: view-only; explicitly forbidden on all mutating actions (`forbid-venue-usher-mutations`).
-
-- **AWS SAM CLI + Step Functions + LocalStack (`infra/`):**
-  - `infra/template.yaml`: Defines 6 `python3.12` Lambda functions (`ScenarioFunction`, `PoliciesFunction`, `ValidateAndPrepFunction`, `SolveWorkerFunction`, `PickBestFunction`, `RepairRsvpFunction`) sized at `1769` MB RAM, `ShaadiHttpApi` (`AWS::Serverless::HttpApi` with CORS), and `SeatingSolverStateMachine` (`EXPRESS`).
-  - `infra/statemachine.asl.json`: `Choice` state (`RouteRequestMode`) routing `mode == "rsvp"` to `RepairLateRsvp` and full solves through `ValidateAndPrep` → `RunFiveTacticsParallel` (5 branches) → `PickBestLayout`.
-  - `infra/docker-compose.yml`: Optional LocalStack container (`localhost:4566`, `SERVICES=lambda,apigateway,stepfunctions,iam,s3`) to emulate the cloud stack locally with zero AWS account required.
-
----
-
-## 5. Screenshots
-
-![Interactive Thermal Floorplan & Late RSVP Diff](docs/floorplan.png)
-
-![Live AWS Cedar Policy Enforcement](docs/cedar-deny.png)
-
----
-
-## 6. Quick Start (Run Locally in 2 Terminals)
-
-### Terminal 1 — Backend API & Cedar Policy Engine (`http://localhost:8000`)
+**Terminal 1 — Backend API & Cedar Policy Engine (`http://localhost:8000`):**
 ```bash
-# Create and activate a virtual environment, then install cedarpy
 python -m venv .venv
 # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 # macOS/Linux:        source .venv/bin/activate
 pip install -r backend/requirements.txt
-
-# Start the HTTP + CORS API server
 python backend/api_server.py
 ```
 
-### Terminal 2 — Interactive SVG Floorplan UI (`http://localhost:5173`)
+**Terminal 2 — Interactive SVG Command Center (`http://localhost:5173`):**
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
-Open **`http://localhost:5173`** in your browser (`VITE_API_URL` defaults to `http://localhost:8000`).
 
-### Run Automated Verification Suites
+### Run Automated Test Suites
 ```bash
-# 1. Solver verification: all 5 tactics (< 1.5s), fail-fast checks, Sharma Tier 2 diff
-python backend/test_solver.py
-
-# 2. AWS Cedar authorization verification across LeadPlanner, FamilyHost, VenueUsher
-python backend/test_cedar.py
+python backend/test_solver.py   # 5 tactics (< 150 ms), Sharma Tier 2, elder rescue, +12 fail-fast
+python backend/test_cedar.py    # Cedar ALLOW/DENY assertions across LeadPlanner, FamilyHost, VenueUsher
 ```
 
-### Optional: LocalStack Cloud Emulation
+### Optional: LocalStack Emulation
 ```bash
 docker compose -f infra/docker-compose.yml up -d
 ```
-
----
-
-## 7. Project Structure
-
-```text
-shaadi-seating-solver/
-├── backend/
-│   ├── api_server.py          # Pure-stdlib HTTP + CORS server (:8000), ThreadPoolExecutor 5-tactic race
-│   ├── authz.py               # AWS Cedar authorization evaluator using cedarpy
-│   ├── dataset.py             # Deterministic 400-guest winter wedding & Sharma late-RSVP generator
-│   ├── lambda_handlers.py     # AWS Lambda entrypoints for SAM / Step Functions
-│   ├── policies/
-│   │   └── seating.cedar      # Cedar RBAC policies (LeadPlanner, FamilyHost, VenueUsher)
-│   ├── requirements.txt       # cedarpy==4.12.2 (solver.py itself remains pure stdlib)
-│   ├── solver.py              # Pure-Python integer/bitmask solver, 5 tactics, Tier 0-2 repair
-│   ├── test_cedar.py          # Cedar ALLOW/DENY verification suite
-│   └── test_solver.py         # Solver hard-rule auditor, runtime benchmark & RSVP diff tests
-├── frontend/
-│   ├── index.html
-│   ├── package.json           # Vite + React 18
-│   ├── vite.config.js
-│   └── src/
-│       ├── App.jsx            # Interactive 42-table SVG floorplan, Cedar role strip & table inspector
-│       ├── index.css          # Dark-slate command-center theme & SVG ripple/arrow animations
-│       └── main.jsx
-├── infra/
-│   ├── docker-compose.yml     # LocalStack (localhost:4566) configuration
-│   ├── statemachine.asl.json  # Step Functions ASL (Choice + 5-branch Parallel workflow)
-│   └── template.yaml          # AWS SAM template (1769 MB Lambdas, HttpApi, StateMachine)
-├── docs/                      # Demo screenshots (floorplan.png, cedar-deny.png)
-├── SPEC.md
-└── README.md
-```
-
----
-
-## 8. Future Roadmap
-
-- **Manual VIP Table Pinning (`unlock_elder_table`):** Expose UI lock/pin toggles on elder and VIP tables enforced directly by the `unlock_elder_table` Cedar action already defined in `backend/policies/seating.cedar`.
-- **Targeted Guest Notifications (Amazon SNS / WhatsApp):** Trigger automated table-change alerts exclusively to the families listed in `diff.moved_families` after a Late RSVP repair.
-- **Exact CP-SAT Optimality Benchmarking:** Benchmark the sub-150 ms simulated annealing soft-penalty scores against an offline OR-Tools CP-SAT solver across synthetic wedding seeds.
-- **One-Command Cloud Deployment (`sam deploy`):** Deploy `infra/template.yaml` to live AWS Lambda, HTTP API Gateway, and Step Functions Express, pointing `VITE_API_URL` at the provisioned `HttpApiUrl` output.

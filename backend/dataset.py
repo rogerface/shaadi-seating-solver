@@ -75,10 +75,10 @@ def _generate_tables() -> tuple[list[dict[str, Any]], list[dict[str, float]], li
     row_ys = [3.5, 7.0, 10.5, 15.5, 19.0, 22.5]
 
     heaters = [
-        {"id": 0, "name": "Bonfire West-South", "x": 6.0, "y": 5.5, "power": 1.0},
-        {"id": 1, "name": "Heater East-South", "x": 22.5, "y": 6.0, "power": 1.1},
-        {"id": 2, "name": "Heater West-North", "x": 10.0, "y": 20.0, "power": 1.0},
-        {"id": 3, "name": "Bonfire East-North", "x": 25.5, "y": 19.5, "power": 0.95},
+        {"id": 0, "name": "Bonfire West-South", "x": 5.8, "y": 5.25, "power": 1.0},
+        {"id": 1, "name": "Heater East-South", "x": 21.8, "y": 5.25, "power": 1.1},
+        {"id": 2, "name": "Heater West-North", "x": 5.8, "y": 20.75, "power": 1.0},
+        {"id": 3, "name": "Bonfire East-North", "x": 21.8, "y": 20.75, "power": 0.95},
     ]
 
     entrances = [
